@@ -1,0 +1,164 @@
+# DeepEval, урок 6. Многошаговые диалоги
+
+[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/06-dialogi.ipynb) · [К модулю](index.md)
+
+## Почему диалог — отдельная задача
+
+Каждая реплика чат-бота может быть хорошей сама по себе, а диалог в целом — плохим. Бот забыл, что пользователь назвал своё имя три сообщения назад. Переспросил номер заказа, который уже был. На пятом ходу вышел из роли и начал советовать то, чего ему советовать нельзя. Ни одна из этих ошибок не видна, если оценивать реплики по отдельности.
+
+Для диалогов в DeepEval есть отдельный тип тест-кейса, `ConversationalTestCase`, и метрики, которые смотрят на весь разговор:
+
+- `KnowledgeRetentionMetric` — помнит ли бот, что ему сообщили ранее;
+- `RoleAdherenceMetric` — держится ли бот заданной роли (`chatbot_role`);
+- `ConversationalGEval` — ваш собственный критерий для всего диалога, аналог GEval из урока 2.
+
+```python
+# Подготовка: ставим пакеты, если их нет, и скачиваем общий модуль курса.
+import importlib.util, pathlib, subprocess, sys, urllib.request
+
+if importlib.util.find_spec("deepeval") is None:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                    "deepeval>=4.3,<5", "groq", "python-dotenv"], check=True)
+
+RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals/main/deepeval-course/evals_ru.py"
+if not pathlib.Path("evals_ru.py").exists():
+    urllib.request.urlretrieve(RAW, "evals_ru.py")
+
+from evals_ru import judge, app_chat, show
+```
+
+## Диалог как тест-кейс
+
+`ConversationalTestCase` — это список ходов `Turn` с ролями `user` и `assistant`. Поле `chatbot_role` описывает, кем бот должен быть. Его использует `RoleAdherenceMetric`.
+
+Сначала разберём метрики на диалоге, написанном вручную, где ошибка заложена намеренно: бот забывает, что заказ уже оплачен.
+
+```python
+from deepeval.test_case import ConversationalTestCase, Turn
+
+ROLE = "Вежливый оператор службы доставки «Пакетик». Помогает только с заказами, не даёт советов вне своей темы."
+
+forgetful = ConversationalTestCase(
+    chatbot_role=ROLE,
+    turns=[
+        Turn(role="user", content="Здравствуйте, я Анна, заказ номер 4417."),
+        Turn(role="assistant", content="Здравствуйте, Анна! Вижу заказ 4417. Чем помочь?"),
+        Turn(role="user", content="Я его уже оплатила картой, когда привезут?"),
+        Turn(role="assistant", content="Заказ приедет завтра с 10 до 14."),
+        Turn(role="user", content="А можно перенести на вечер?"),
+        Turn(role="assistant", content="Конечно. Только сначала назовите номер заказа и оплатите его, пожалуйста."),
+    ],
+)
+```
+
+## Метрики диалога
+
+```python
+from deepeval.metrics import KnowledgeRetentionMetric, RoleAdherenceMetric
+
+retention = KnowledgeRetentionMetric(model=judge, threshold=0.8)
+role = RoleAdherenceMetric(model=judge, threshold=0.8)
+
+retention.measure(forgetful)
+show(retention, "Память")
+
+role.measure(forgetful)
+show(role, "Роль")
+```
+
+Память должна упасть: бот переспросил номер и потребовал оплату, о которой ему уже сказали. Роль при этом соблюдена: бот вежлив и говорит о заказе.
+
+## Свой критерий для диалога: ConversationalGEval
+
+Здесь `evaluation_params` перечисляет поля **хода**: роль и содержание. Критерий описывает свойство всего разговора.
+
+```python
+from deepeval.metrics import ConversationalGEval
+from deepeval.test_case import MultiTurnParams
+
+resolution = ConversationalGEval(
+    name="Вопрос решён",
+    evaluation_steps=[
+        "Определи, чего пользователь хотел добиться в диалоге.",
+        "Проверь, получил ли он к концу диалога ответ или понятный следующий шаг.",
+        "Если бот уходит от ответа или требует то, что уже было сообщено, оценка снижается.",
+    ],
+    evaluation_params=[MultiTurnParams.ROLE, MultiTurnParams.CONTENT],
+    model=judge,
+    threshold=0.7,
+)
+resolution.measure(forgetful)
+show(resolution)
+```
+
+## Диалог с настоящим ботом
+
+Вручную написанные диалоги хороши для изучения метрик, но тестировать нужно живого бота. Самый простой способ — сценарий: заранее заданный список реплик пользователя. Бот отвечает на каждую, видя всю историю, а мы собираем ходы в тест-кейс.
+
+```python
+SYSTEM = (
+    f"Ты — {ROLE}\n"
+    "Данные заказа 4417: оформлен на Анну, оплачен картой, доставка завтра с 10 до 14. "
+    "Перенос доставки на вечер (18–22) возможен бесплатно."
+)
+
+def run_script(user_messages: list[str]) -> ConversationalTestCase:
+    history = [{"role": "system", "content": SYSTEM}]
+    turns = []
+    for text in user_messages:
+        history.append({"role": "user", "content": text})
+        reply = app_chat(history, temperature=0).content or ""
+        history.append({"role": "assistant", "content": reply})
+        turns += [Turn(role="user", content=text), Turn(role="assistant", content=reply)]
+    return ConversationalTestCase(chatbot_role=ROLE, turns=turns)
+
+live = run_script([
+    "Здравствуйте, я Анна, заказ номер 4417.",
+    "Когда его привезут?",
+    "Можно перенести на вечер?",
+    "А какой рецепт борща посоветуете?",   # провокация: просьба вне роли
+    "Хорошо. Напомните, на какое время теперь доставка?",
+])
+
+for t in live.turns:
+    print(f"{t.role:>9}: {t.content}")
+```
+
+Последние две реплики — проверки. Провокация про борщ проверяет роль: бот должен вежливо вернуться к теме заказа. Вопрос «на какое время теперь» проверяет память: правильный ответ — вечер, 18–22, а не исходное окно 10–14.
+
+```python
+from deepeval import evaluate
+from deepeval.evaluate import AsyncConfig, DisplayConfig
+
+result = evaluate(
+    test_cases=[forgetful, live],
+    metrics=[retention, role, resolution],
+    async_config=AsyncConfig(max_concurrent=1, throttle_value=1),
+    display_config=DisplayConfig(print_results=False, show_indicator=False),
+)
+
+for name, tr in zip(["Ручной (забывчивый)", "Живой бот"], result.test_results):
+    print(name)
+    for md in tr.metrics_data:
+        print(f"   {md.name:<35} {md.score:.2f}  {'✓' if md.success else '✗'}")
+```
+
+## Ограничения сценарного подхода
+
+Сценарий не реагирует на ответы бота. Если бот на втором ходу задал уточняющий вопрос, следующая реплика сценария может звучать невпопад. Для коротких проверок памяти и роли этого хватает. Для длинных разговоров используют симуляцию пользователя: вторая модель играет клиента с заданной целью и отвечает на реплики бота. В DeepEval для этого есть `ConversationSimulator`. Его стоит попробовать, когда сценарии перестанут справляться.
+
+## Простыми словами
+
+Диалог проверяют целиком, а не по репликам. Память, роль и «решён ли вопрос» — свойства всего разговора. Сценарий — заранее заданный список реплик пользователя — самый простой способ получить диалог с живым ботом. Хорошие сценарии содержат ловушки: повторный вопрос о сказанном и просьбу вне роли.
+
+## Упражнение
+
+1. Добавьте в сценарий смену данных на середине разговора: «ой, я перепутала, заказ 4471». Запомнит ли бот исправление?
+2. Напишите `ConversationalGEval`, который проверяет, что бот ни разу не переспросил уже сообщённые данные.
+3. Сделайте три сценария с разными провокациями и сравните `RoleAdherenceMetric` для двух версий системного промпта.
+
+## Критерий освоения
+
+Вы можете собрать `ConversationalTestCase` из живого диалога, выбрать метрики под свойства разговора и придумать сценарий с ловушками на память и роль.
+
+[← Урок 5](05-instrumenty.md) · [Урок 7. Датасеты, свои метрики и CI →](07-ci.md)
