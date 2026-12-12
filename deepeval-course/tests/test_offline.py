@@ -54,6 +54,11 @@ def test_invalid_schema(payload):
     assert evals_ru.GroqJudge._parse(payload, None) == payload
 
 
+@pytest.mark.parametrize("payload", ['```json\n{"verdict":"yes"}\n```', 'Вот ответ: {"verdict":"yes"} Готово.'])
+def test_json_extracted_from_text(payload):
+    assert evals_ru.GroqJudge._parse(payload, Expected) == Expected(verdict="yes")
+
+
 def test_retry(monkeypatch):
     model = evals_ru.GroqJudge(max_retries=2)
     attempts = []

@@ -130,10 +130,19 @@ class GroqJudge(DeepEvalBaseLLM):
     def _parse(text: str, schema: Optional[Type[BaseModel]]):
         if schema is None:
             return text
-        try:
-            return schema.model_validate_json(text)
-        except ValidationError as exc:
-            raise ValueError("Ответ судьи не соответствует ожидаемой JSON-схеме") from exc
+        # Сначала пробуем ответ как есть, затем вытаскиваем JSON-объект из текста:
+        # модели иногда заворачивают его в ```json … ``` или добавляют пояснение.
+        candidates = [text or ""]
+        start, end = (text or "").find("{"), (text or "").rfind("}")
+        if 0 <= start < end:
+            candidates.append(text[start : end + 1])
+        for candidate in candidates:
+            try:
+                return schema.model_validate_json(candidate)
+            except ValidationError:
+                continue
+        # Не подошло ни одно — это ошибка оценки, а не низкий балл приложения.
+        raise ValueError("Ответ судьи не соответствует ожидаемой JSON-схеме")
 
     # ---------- интерфейс DeepEvalBaseLLM ----------
 
