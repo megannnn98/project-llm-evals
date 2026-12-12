@@ -1,5 +1,7 @@
-deepeval>=4.3,<5
+deepeval==4.3.7
 groq
 python-dotenv
 pytest
 jupyterlab
+jupytext
+nbformat

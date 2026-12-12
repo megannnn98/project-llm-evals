@@ -1,6 +1,6 @@
 # DeepEval, урок 4. Тестирование RAG
 
-[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/04-rag.ipynb) · [К модулю](index.md)
+[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/04-rag.ipynb) · [Colab: версия PR](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/deepeval-course/deepeval-course/04-rag.ipynb) · [К модулю](index.md)
 
 ## Две половины RAG — две группы метрик
 
@@ -21,15 +21,31 @@ RAG-система состоит из двух частей: **поиск** (re
 
 ```python
 # Подготовка: ставим пакеты, если их нет, и скачиваем общий модуль курса.
-import importlib.util, pathlib, subprocess, sys, urllib.request
+import importlib.metadata, os, pathlib, subprocess, sys, urllib.request, urllib.error
+os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 
-if importlib.util.find_spec("deepeval") is None:
+def installed_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+if installed_version("deepeval") != "4.3.7" or any(
+    installed_version(pkg) is None for pkg in ("groq", "python-dotenv")
+):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                    "deepeval>=4.3,<5", "groq", "python-dotenv"], check=True)
+                    "deepeval==4.3.7", "groq", "python-dotenv"], check=True)
 
-RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals/main/deepeval-course/evals_ru.py"
+RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals"
 if not pathlib.Path("evals_ru.py").exists():
-    urllib.request.urlretrieve(RAW, "evals_ru.py")
+    # main после merge; временная ветка для проверки PR до merge.
+    ref = os.getenv("COURSE_REF", "main")
+    try:
+        urllib.request.urlretrieve(f"{RAW}/{ref}/deepeval-course/evals_ru.py", "evals_ru.py")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404 or ref != "main":
+            raise
+        urllib.request.urlretrieve(f"{RAW}/deepeval-course/deepeval-course/evals_ru.py", "evals_ru.py")
 
 from evals_ru import judge, app_llm, show
 ```
@@ -103,7 +119,7 @@ for c in cases:
     print(c.input, "→", c.retrieval_context)
 ```
 
-Посмотрите на найденные фрагменты. Вопрос про роутер — слабое место нашего поиска. Документ про Wi-Fi набирает всего одно совпадение («ггц»), ровно столько же, сколько документ о диапазоне температур (совпало «термо»). Нужный документ попадает в выдачу только вторым, и то лишь благодаря порядку в списке. При `k=1` его бы не нашли вовсе. Метрики поиска должны это заметить.
+Посмотрите на найденные фрагменты. Вопрос про роутер — слабое место нашего поиска. Документ про Wi-Fi набирает одно совпадение («ггц»), как и документ о температуре («термо») и документ о батарейках («работ»). При равных баллах стабильная сортировка сохраняет порядок списка: Wi-Fi попадает в выдачу вторым. При `k=1` его бы не нашли вовсе. Метрики поиска должны это заметить.
 
 ## Считаем метрики
 
@@ -184,6 +200,33 @@ for name in base:
 ```
 
 Обычно recall растёт, а релевантность контекста падает: в контекст попадает больше лишнего. Это компромисс, и метрики позволяют увидеть его цифрами, а не на глаз.
+
+## Детерминированные метрики поиска и цитирования
+
+Если известны ID нужных документов, судья для оценки retrieval не нужен. Recall@K — доля найденных релевантных документов; MRR — среднее обратное место первого правильного документа; NDCG нормирует взвешенную релевантность по идеальному ранжированию.
+
+```python
+from math import log2
+
+def retrieval_metrics(ranked_ids, relevant_ids, k):
+    ranked = ranked_ids[:k]
+    if not relevant_ids or k <= 0:
+        raise ValueError("нужны релевантные документы и положительный k")
+    if len(ranked) != len(set(ranked)):
+        raise ValueError("дубликаты документов")
+    hits = [int(doc in relevant_ids) for doc in ranked]
+    dcg = sum(hit / log2(i + 2) for i, hit in enumerate(hits))
+    ideal = sum(1 / log2(i + 2) for i in range(min(k, len(relevant_ids))))
+    return {"Recall@K": sum(hits) / len(relevant_ids),
+            "RR@K": next((1 / (i + 1) for i, hit in enumerate(hits) if hit), 0),
+            "NDCG@K": dcg / ideal}
+
+scores = retrieval_metrics(["d2", "d1", "d3"], {"d1"}, 2)
+print(scores)
+assert scores["Recall@K"] == 1 and scores["RR@K"] == 0.5
+```
+
+MRR — среднее RR по всем вопросам. Здесь NDCG использует бинарную релевантность. Для проверки цитат сначала валидируйте ID против retrieval_context, затем отдельно оценивайте, подтверждает ли цитируемый источник конкретный факт.
 
 ## Простыми словами
 

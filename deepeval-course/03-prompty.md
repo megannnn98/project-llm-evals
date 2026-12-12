@@ -1,6 +1,6 @@
 # DeepEval, урок 3. Тестирование промптов
 
-[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/03-prompty.ipynb) · [К модулю](index.md)
+[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/03-prompty.ipynb) · [Colab: версия PR](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/deepeval-course/deepeval-course/03-prompty.ipynb) · [К модулю](index.md)
 
 ## Задача
 
@@ -10,15 +10,31 @@
 
 ```python
 # Подготовка: ставим пакеты, если их нет, и скачиваем общий модуль курса.
-import importlib.util, pathlib, subprocess, sys, urllib.request
+import importlib.metadata, os, pathlib, subprocess, sys, urllib.request, urllib.error
+os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 
-if importlib.util.find_spec("deepeval") is None:
+def installed_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+if installed_version("deepeval") != "4.3.7" or any(
+    installed_version(pkg) is None for pkg in ("groq", "python-dotenv")
+):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                    "deepeval>=4.3,<5", "groq", "python-dotenv"], check=True)
+                    "deepeval==4.3.7", "groq", "python-dotenv"], check=True)
 
-RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals/main/deepeval-course/evals_ru.py"
+RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals"
 if not pathlib.Path("evals_ru.py").exists():
-    urllib.request.urlretrieve(RAW, "evals_ru.py")
+    # main после merge; временная ветка для проверки PR до merge.
+    ref = os.getenv("COURSE_REF", "main")
+    try:
+        urllib.request.urlretrieve(f"{RAW}/{ref}/deepeval-course/evals_ru.py", "evals_ru.py")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404 or ref != "main":
+            raise
+        urllib.request.urlretrieve(f"{RAW}/deepeval-course/deepeval-course/evals_ru.py", "evals_ru.py")
 
 from evals_ru import judge, app_llm, show
 ```
@@ -92,7 +108,7 @@ grounded = GEval(
     evaluation_steps=[
         "Найди в actual_output все утверждения о сервисе.",
         "Проверь каждое по правилам из context.",
-        "Утверждение, которого нет в правилах, — выдумка. Одна выдумка — уже низкая оценка.",
+        "Неподтверждённое утверждение — выдумка; правильный арифметический вывод из правил допустим. Одна выдумка — уже низкая оценка.",
         "Совет обратиться в поддержку выдумкой не считается.",
     ],
     evaluation_params=[SingleTurnParams.ACTUAL_OUTPUT, SingleTurnParams.CONTEXT],
@@ -172,7 +188,9 @@ for name, result in results.items():
 Сравнивать полезно не только итоговые проценты, но и конкретные вопросы. Посмотрим, где версии разошлись:
 
 ```python
-for tr1, tr2 in zip(results["v1_базовый"].test_results, results["v2_строгий"].test_results):
+v2_by_input = {tr.input: tr for tr in results["v2_строгий"].test_results}
+for tr1 in results["v1_базовый"].test_results:
+    tr2 = v2_by_input[tr1.input]
     if tr1.success != tr2.success:
         mark = "лучше" if tr2.success else "ХУЖЕ"
         print(f"[v2 {mark}] {tr1.input}")

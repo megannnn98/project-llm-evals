@@ -17,16 +17,19 @@ import asyncio
 import json
 import os
 import time
+import sys
 from typing import Any, Optional, Type
 
 import groq
 from groq import AsyncGroq, Groq
-from pydantic import BaseModel
-
-from deepeval.models import DeepEvalBaseLLM
+from pydantic import BaseModel, ValidationError
+from dotenv import load_dotenv
 
 # DeepEval по умолчанию отправляет анонимную телеметрию. В учебном курсе она не нужна.
 os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
+load_dotenv()
+
+from deepeval.models import DeepEvalBaseLLM
 
 # Две разные модели — сознательное решение (см. урок 1).
 # Судья должен быть сильнее проверяемой модели, иначе он пропустит её ошибки.
@@ -58,9 +61,13 @@ def get_api_key() -> str:
         except Exception:
             pass
     if not key:
+        if os.getenv("CI") or not (sys.stdin.isatty() or "ipykernel" in sys.modules):
+            raise RuntimeError("Укажите GROQ_API_KEY в окружении или .env.")
         from getpass import getpass
 
         key = getpass("Ключ Groq (https://console.groq.com/keys): ").strip()
+    if not key:
+        raise RuntimeError("Пустой GROQ_API_KEY.")
     os.environ["GROQ_API_KEY"] = key
     return key
 
@@ -74,13 +81,13 @@ class GroqJudge(DeepEvalBaseLLM):
     """Модель на Groq в роли судьи для любых метрик DeepEval.
 
     Метрика вызывает ``generate(prompt, schema=PydanticКласс)`` и ждёт либо экземпляр
-    этого класса, либо JSON-строку. JSON-режим Groq гарантирует только синтаксически
+    этого класса при наличии schema, иначе строку. JSON-режим Groq гарантирует только синтаксически
     правильный JSON, но не соответствие схеме. Поэтому мы:
 
     1. добавляем JSON Schema прямо в текст промпта — модель видит, какие поля нужны;
     2. включаем ``response_format={"type": "json_object"}``;
-    3. проверяем ответ pydantic-ом. Если проверка не прошла, отдаём сырую строку —
-       у DeepEval есть собственный терпимый разборщик JSON, пусть попробует он.
+    3. проверяем ответ pydantic-ом; несоответствие схеме — ошибка оценки,
+       а не низкий балл приложения.
     """
 
     def __init__(self, model: str = JUDGE_MODEL, temperature: float = 0.0, max_retries: int = 6):
@@ -91,14 +98,14 @@ class GroqJudge(DeepEvalBaseLLM):
         super().__init__(model)  # базовый класс вызовет load_model() и сохранит клиент в self.model
 
     def load_model(self) -> Groq:
-        return Groq(api_key=get_api_key())
+        return Groq(api_key=get_api_key(), max_retries=0)
 
     @property
     def async_client(self) -> AsyncGroq:
         # Асинхронный клиент создаём один раз и переиспользуем:
         # DeepEval запускает метрики параллельно, и новый клиент на каждый вызов — лишние соединения.
         if self._async_client is None:
-            self._async_client = AsyncGroq(api_key=get_api_key())
+            self._async_client = AsyncGroq(api_key=get_api_key(), max_retries=0)
         return self._async_client
 
     # ---------- подготовка запроса и разбор ответа ----------
@@ -125,8 +132,8 @@ class GroqJudge(DeepEvalBaseLLM):
             return text
         try:
             return schema.model_validate_json(text)
-        except Exception:
-            return text  # пусть разбирает DeepEval
+        except ValidationError as exc:
+            raise ValueError("Ответ судьи не соответствует ожидаемой JSON-схеме") from exc
 
     # ---------- интерфейс DeepEvalBaseLLM ----------
 
@@ -135,7 +142,9 @@ class GroqJudge(DeepEvalBaseLLM):
             try:
                 out = self.model.chat.completions.create(**self._request(prompt, schema))
                 return self._parse(out.choices[0].message.content, schema)
-            except RETRYABLE:
+            except RETRYABLE as exc:
+                if attempt + 1 == self.max_retries:
+                    raise RuntimeError("Groq: исчерпаны попытки запроса") from exc
                 time.sleep(_backoff(attempt))
         raise RuntimeError("Groq не отвечает или упирается в лимиты. Уменьшите параллельность или подождите минуту.")
 
@@ -144,7 +153,9 @@ class GroqJudge(DeepEvalBaseLLM):
             try:
                 out = await self.async_client.chat.completions.create(**self._request(prompt, schema))
                 return self._parse(out.choices[0].message.content, schema)
-            except RETRYABLE:
+            except RETRYABLE as exc:
+                if attempt + 1 == self.max_retries:
+                    raise RuntimeError("Groq: исчерпаны попытки запроса") from exc
                 await asyncio.sleep(_backoff(attempt))
         raise RuntimeError("Groq не отвечает или упирается в лимиты. Уменьшите параллельность или подождите минуту.")
 
@@ -156,7 +167,7 @@ class GroqJudge(DeepEvalBaseLLM):
 judge = GroqJudge()
 
 # Отдельный клиент для тестируемого приложения.
-_app_client = Groq(api_key=get_api_key())
+_app_client = Groq(api_key=get_api_key(), max_retries=0)
 
 
 def app_chat(messages: list[dict], model: str = APP_MODEL, **kwargs):
@@ -166,7 +177,9 @@ def app_chat(messages: list[dict], model: str = APP_MODEL, **kwargs):
         try:
             r = _app_client.chat.completions.create(model=model, messages=messages, **kwargs)
             return r.choices[0].message
-        except RETRYABLE:
+        except RETRYABLE as exc:
+            if attempt == 5:
+                raise RuntimeError("Groq: исчерпаны попытки запроса") from exc
             time.sleep(_backoff(attempt))
     raise RuntimeError("Groq не отвечает или упирается в лимиты.")
 

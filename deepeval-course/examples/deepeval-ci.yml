@@ -8,8 +8,13 @@ on:
     paths: ["deepeval-course/**"]   # запускаем, только когда меняется код курса
   workflow_dispatch:                 # и вручную из вкладки Actions
 
+permissions:
+  contents: read
+
 jobs:
   deepeval:
+    # Секреты не передаются PR из чужих форков.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -21,6 +26,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: deepeval-course/requirements.txt
       - run: pip install -r requirements.txt
       - name: Регрессионные тесты помощника
         env:

@@ -1,6 +1,6 @@
 # DeepEval, урок 6. Многошаговые диалоги
 
-[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/06-dialogi.ipynb) · [К модулю](index.md)
+[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/06-dialogi.ipynb) · [Colab: версия PR](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/deepeval-course/deepeval-course/06-dialogi.ipynb) · [К модулю](index.md)
 
 ## Почему диалог — отдельная задача
 
@@ -14,15 +14,31 @@
 
 ```python
 # Подготовка: ставим пакеты, если их нет, и скачиваем общий модуль курса.
-import importlib.util, pathlib, subprocess, sys, urllib.request
+import importlib.metadata, os, pathlib, subprocess, sys, urllib.request, urllib.error
+os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 
-if importlib.util.find_spec("deepeval") is None:
+def installed_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+if installed_version("deepeval") != "4.3.7" or any(
+    installed_version(pkg) is None for pkg in ("groq", "python-dotenv")
+):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                    "deepeval>=4.3,<5", "groq", "python-dotenv"], check=True)
+                    "deepeval==4.3.7", "groq", "python-dotenv"], check=True)
 
-RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals/main/deepeval-course/evals_ru.py"
+RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals"
 if not pathlib.Path("evals_ru.py").exists():
-    urllib.request.urlretrieve(RAW, "evals_ru.py")
+    # main после merge; временная ветка для проверки PR до merge.
+    ref = os.getenv("COURSE_REF", "main")
+    try:
+        urllib.request.urlretrieve(f"{RAW}/{ref}/deepeval-course/evals_ru.py", "evals_ru.py")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404 or ref != "main":
+            raise
+        urllib.request.urlretrieve(f"{RAW}/deepeval-course/deepeval-course/evals_ru.py", "evals_ru.py")
 
 from evals_ru import judge, app_chat, show
 ```
@@ -146,6 +162,35 @@ for name, tr in zip(["Ручной (забывчивый)", "Живой бот"]
 ## Ограничения сценарного подхода
 
 Сценарий не реагирует на ответы бота. Если бот на втором ходу задал уточняющий вопрос, следующая реплика сценария может звучать невпопад. Для коротких проверок памяти и роли этого хватает. Для длинных разговоров используют симуляцию пользователя: вторая модель играет клиента с заданной целью и отвечает на реплики бота. В DeepEval для этого есть `ConversationSimulator`. Его стоит попробовать, когда сценарии перестанут справляться.
+
+## Динамическая симуляция пользователя
+
+В отличие от фиксированного сценария, симулятор выбирает следующую реплику по истории. Не путайте модель симулятора с моделью тестируемого приложения.
+
+```python
+import asyncio
+from deepeval.simulator import ConversationSimulator
+from deepeval.dataset import ConversationalGolden
+
+async def callback(input: str, turns: list[Turn]) -> Turn:
+    messages = [{"role": "system", "content": SYSTEM}]
+    messages += [{"role": t.role, "content": t.content} for t in turns]
+    reply = await asyncio.to_thread(app_chat, messages, temperature=0)
+    return Turn(role="assistant", content=reply.content or "")
+
+simulator = ConversationSimulator(model_callback=callback, simulator_model=judge,
+                                  language="Russian", max_concurrent=1)
+simulated = simulator.simulate(
+    conversational_goldens=[ConversationalGolden(
+        scenario="Анна хочет перенести доставку заказа 4417 на вечер.",
+        expected_outcome="Бот подтвердил перенос на 18–22.",
+    )], max_user_simulations=4)
+for case in simulated:
+    resolution.measure(case)
+    show(resolution)
+```
+
+Сохраняйте удачные и неудачные симуляции как фиксированные regression cases. Симулятор может остановиться слишком рано или неверно определить успех, поэтому оценивайте итог отдельной метрикой.
 
 ## Простыми словами
 

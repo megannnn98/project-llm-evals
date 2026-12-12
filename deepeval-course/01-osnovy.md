@@ -1,6 +1,6 @@
 # DeepEval, урок 1. Основы: тест-кейс, метрика, судья
 
-[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/01-osnovy.ipynb) · [К модулю](index.md)
+[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/01-osnovy.ipynb) · [Colab: версия PR](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/deepeval-course/deepeval-course/01-osnovy.ipynb) · [К модулю](index.md)
 
 ## Чем тест LLM отличается от обычного теста
 
@@ -17,9 +17,9 @@ DeepEval — библиотека, которая собирает оба вид
 
 **Тест-кейс** (`LLMTestCase`) — один снимок работы системы: что спросили (`input`), что ответили (`actual_output`), и при необходимости что ожидали (`expected_output`) и какой контекст был у модели (`retrieval_context`).
 
-**Метрика** — функция, которая по тест-кейсу выставляет балл от 0 до 1 и объясняет его в поле `reason`. Если балл не ниже порога `threshold`, метрика пройдена.
+**Метрика** — функция, которая по тест-кейсу выставляет балл от 0 до 1 и объясняет его в поле `reason`. Если балл достигает заданного порога (для некоторых метрик безопасности направление обратное), метрика пройдена.
 
-**Судья** — модель, которую метрика использует для оценки. По умолчанию DeepEval обращается к OpenAI. В этом курсе судья работает на Groq: это бесплатно и быстро.
+**Судья** — модель, которую метрика использует для оценки. По умолчанию DeepEval обращается к OpenAI. В этом курсе судья работает на Groq: на бесплатном тарифе действуют лимиты.
 
 ## Правило двух моделей
 
@@ -47,15 +47,31 @@ jupyter lab
 
 ```python
 # Подготовка: ставим пакеты, если их нет, и скачиваем общий модуль курса.
-import importlib.util, pathlib, subprocess, sys, urllib.request
+import importlib.metadata, os, pathlib, subprocess, sys, urllib.request, urllib.error
+os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 
-if importlib.util.find_spec("deepeval") is None:
+def installed_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+if installed_version("deepeval") != "4.3.7" or any(
+    installed_version(pkg) is None for pkg in ("groq", "python-dotenv")
+):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                    "deepeval>=4.3,<5", "groq", "python-dotenv"], check=True)
+                    "deepeval==4.3.7", "groq", "python-dotenv"], check=True)
 
-RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals/main/deepeval-course/evals_ru.py"
+RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals"
 if not pathlib.Path("evals_ru.py").exists():
-    urllib.request.urlretrieve(RAW, "evals_ru.py")
+    # main после merge; временная ветка для проверки PR до merge.
+    ref = os.getenv("COURSE_REF", "main")
+    try:
+        urllib.request.urlretrieve(f"{RAW}/{ref}/deepeval-course/evals_ru.py", "evals_ru.py")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404 or ref != "main":
+            raise
+        urllib.request.urlretrieve(f"{RAW}/deepeval-course/deepeval-course/evals_ru.py", "evals_ru.py")
 
 from evals_ru import judge, app_llm, show, JUDGE_MODEL, APP_MODEL
 print("Судья:", JUDGE_MODEL, "| Тестируемая модель:", APP_MODEL)
@@ -67,7 +83,7 @@ print("Судья:", JUDGE_MODEL, "| Тестируемая модель:", APP_
 
 Самое интересное происходит в `generate(prompt, schema)`. Метрика передаёт не только промпт, но и pydantic-класс — форму, в которой она ждёт ответ. Например, метрика релевантности сначала просит судью разбить ответ на утверждения и ждёт `{"statements": [...]}`, а потом просит вердикт по каждому утверждению.
 
-Groq умеет JSON-режим, но гарантирует только синтаксически правильный JSON, а не нужные поля. Поэтому адаптер дописывает JSON-схему прямо в промпт, включает JSON-режим и проверяет ответ pydantic-ом. Если проверка не прошла, адаптер возвращает строку как есть: у DeepEval есть собственный терпимый разборщик, который попробует её прочитать.
+Groq умеет JSON-режим, но гарантирует только синтаксически правильный JSON, а не нужные поля. Поэтому адаптер дописывает JSON-схему прямо в промпт, включает JSON-режим и проверяет ответ pydantic-ом. Если проверка не прошла, адаптер завершает оценку ошибкой: такой результат нельзя считать оценкой качества приложения.
 
 Второе, что делает адаптер, — повторяет запрос при ошибках 429 (лимит запросов), сетевых сбоях и 5xx с паузами 1, 2, 4… секунды. На бесплатном тарифе Groq лимиты встречаются постоянно, особенно когда DeepEval запускает метрики параллельно.
 

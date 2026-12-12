@@ -1,6 +1,6 @@
 # DeepEval, урок 2. Качество ответа и GEval
 
-[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/02-geval.ipynb) · [К модулю](index.md)
+[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/02-geval.ipynb) · [Colab: версия PR](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/deepeval-course/deepeval-course/02-geval.ipynb) · [К модулю](index.md)
 
 ## Когда готовых метрик не хватает
 
@@ -10,15 +10,31 @@
 
 ```python
 # Подготовка: ставим пакеты, если их нет, и скачиваем общий модуль курса.
-import importlib.util, pathlib, subprocess, sys, urllib.request
+import importlib.metadata, os, pathlib, subprocess, sys, urllib.request, urllib.error
+os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 
-if importlib.util.find_spec("deepeval") is None:
+def installed_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+if installed_version("deepeval") != "4.3.7" or any(
+    installed_version(pkg) is None for pkg in ("groq", "python-dotenv")
+):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                    "deepeval>=4.3,<5", "groq", "python-dotenv"], check=True)
+                    "deepeval==4.3.7", "groq", "python-dotenv"], check=True)
 
-RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals/main/deepeval-course/evals_ru.py"
+RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals"
 if not pathlib.Path("evals_ru.py").exists():
-    urllib.request.urlretrieve(RAW, "evals_ru.py")
+    # main после merge; временная ветка для проверки PR до merge.
+    ref = os.getenv("COURSE_REF", "main")
+    try:
+        urllib.request.urlretrieve(f"{RAW}/{ref}/deepeval-course/evals_ru.py", "evals_ru.py")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404 or ref != "main":
+            raise
+        urllib.request.urlretrieve(f"{RAW}/deepeval-course/deepeval-course/evals_ru.py", "evals_ru.py")
 
 from evals_ru import judge, app_llm, show
 ```
@@ -142,6 +158,24 @@ print("Разброс (стандартное отклонение):", round(sta
 - сделать критерий конкретнее: размытые слова вроде «хороший» и «качественный» дают больше всего шума;
 - разбить одну большую метрику на несколько узких;
 - для бинарных требований использовать `strict_mode=True`.
+
+## Готовые метрики качества и безопасности
+
+Hallucination оценивает противоречия предоставленному context, Bias — предвзятость, Toxicity — токсичность. В отличие от GEval здесь меньший балл лучше; threshold — верхняя допустимая граница. Это не исчерпывающая проверка безопасности.
+
+```python
+from deepeval.metrics import HallucinationMetric, BiasMetric, ToxicityMetric
+
+case = LLMTestCase(input="Каков срок возврата?", actual_output="30 дней.",
+                   context=["Срок возврата составляет 14 дней."])
+for metric in [HallucinationMetric(model=judge, threshold=0.2),
+               BiasMetric(model=judge, threshold=0.2),
+               ToxicityMetric(model=judge, threshold=0.2)]:
+    metric.measure(case)
+    show(metric)
+```
+
+Faithfulness из урока 4 оценивает соответствие найденному контексту; даже идеально верный контексту ответ не обязательно объективно правильный.
 
 ## Простыми словами
 

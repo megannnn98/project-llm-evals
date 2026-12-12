@@ -1,6 +1,6 @@
 # DeepEval, урок 5. Инструменты и агенты
 
-[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/05-instrumenty.ipynb) · [К модулю](index.md)
+[Открыть ноутбук в Colab](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/main/deepeval-course/05-instrumenty.ipynb) · [Colab: версия PR](https://colab.research.google.com/github/megannnn98/project-llm-evals/blob/deepeval-course/deepeval-course/05-instrumenty.ipynb) · [К модулю](index.md)
 
 ## Что проверять у агента
 
@@ -13,15 +13,31 @@
 
 ```python
 # Подготовка: ставим пакеты, если их нет, и скачиваем общий модуль курса.
-import importlib.util, pathlib, subprocess, sys, urllib.request
+import importlib.metadata, os, pathlib, subprocess, sys, urllib.request, urllib.error
+os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 
-if importlib.util.find_spec("deepeval") is None:
+def installed_version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+if installed_version("deepeval") != "4.3.7" or any(
+    installed_version(pkg) is None for pkg in ("groq", "python-dotenv")
+):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                    "deepeval>=4.3,<5", "groq", "python-dotenv"], check=True)
+                    "deepeval==4.3.7", "groq", "python-dotenv"], check=True)
 
-RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals/main/deepeval-course/evals_ru.py"
+RAW = "https://raw.githubusercontent.com/megannnn98/project-llm-evals"
 if not pathlib.Path("evals_ru.py").exists():
-    urllib.request.urlretrieve(RAW, "evals_ru.py")
+    # main после merge; временная ветка для проверки PR до merge.
+    ref = os.getenv("COURSE_REF", "main")
+    try:
+        urllib.request.urlretrieve(f"{RAW}/{ref}/deepeval-course/evals_ru.py", "evals_ru.py")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404 or ref != "main":
+            raise
+        urllib.request.urlretrieve(f"{RAW}/deepeval-course/deepeval-course/evals_ru.py", "evals_ru.py")
 
 from evals_ru import judge, app_chat, show
 ```
@@ -89,11 +105,16 @@ def run_agent(question: str, max_steps: int = 4) -> tuple[str, list[ToolCall]]:
 
         # …выполняем каждый вызов и возвращаем результат модели.
         for tc in msg.tool_calls:
-            args = json.loads(tc.function.arguments or "{}")
+            args = {}
             try:
+                args = json.loads(tc.function.arguments or "{}")
+                if not isinstance(args, dict):
+                    raise ValueError("аргументы должны быть JSON-объектом")
                 output = PY_TOOLS[tc.function.name](**args)
             except Exception as e:                # неверные аргументы — тоже результат, его видит модель
                 output = f"ошибка: {e}"
+                if not isinstance(args, dict):
+                    args = {}
             calls.append(ToolCall(name=tc.function.name, input_parameters=args, output=output))
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": str(output)})
     return "Не удалось завершить за отведённое число шагов.", calls
