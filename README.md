@@ -1,5 +1,7 @@
 # LLM Evals — практический курс
 
+[← Все курсы Academy](https://github.com/megannnn98-academy) · [Открыть курс DeepEval](deepeval-course/index.md)
+
 Самостоятельный русскоязычный курс по оценке LLM. Примеры ориентированы на Python и RAG.
 
 ## Программа
